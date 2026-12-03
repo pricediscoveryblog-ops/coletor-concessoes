@@ -77,8 +77,10 @@ def casar_cnpj(cad: pd.DataFrame, cvm: pd.DataFrame) -> pd.DataFrame:
     cvm["_n"] = (cvm["DENOM_SOCIAL"].fillna("") + " " + cvm.get("DENOM_COMERC", pd.Series("", index=cvm.index)).fillna("")).map(normalizar_nome)
     cvm["_tok"] = cvm["_n"].str.split().map(set)
     cvm["_ativo"] = cvm.get("SIT", pd.Series("", index=cvm.index)).fillna("").str.upper().str.contains("ATIVO")
+    # CNPJ informado no cadastro vale por si: a busca vai em toda a base da CVM (ex.: "Caminhos da Serra Gaúcha S/A"
+    # não tem palavra de concessão no nome). O filtro de concessionária só restringe o casamento pelo nome.
+    por_cnpj = cvm.sort_values("_ativo", ascending=False).drop_duplicates("CNPJ_NUM").set_index("CNPJ_NUM")
     cvm = cvm[cvm["_n"].str.contains(RX_CONCESSAO)]
-    por_cnpj = cvm.drop_duplicates("CNPJ_NUM").set_index("CNPJ_NUM")
     linhas = []
     for _, r in cad.iterrows():
         cnpj = re.sub(r"\D", "", r.get("cnpj", "") or "").zfill(14) if (r.get("cnpj") or "").strip() else ""
