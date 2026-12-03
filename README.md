@@ -9,6 +9,15 @@ Coletor de dados públicos de concessões rodoviárias para o app **BR Toll Road
 
 Fontes: dados.antt.gov.br e dadosabertos.artesp.sp.gov.br (dados abertos).
 
+### MS (AGEMS) e RS (AGERGS)
+
+Concessões estaduais de MS (Way 306, Way 112, Caminhos da Celulose/Rota da Celulose) e do RS (Rota de Santa Maria/RSC-287,
+Caminhos da Serra Gaúcha/Bloco 3) estão no cadastro com CNPJ, prazos e acionistas por curadoria. Nenhuma das duas
+agências publica séries de tráfego em dados abertos (a AGERGS recebe o RETOF mensal no SIA, com consulta pública protegida
+por captcha, o que impede a coleta automática). `cadastro/trafego_curadoria.csv` recebe o tráfego mensal por praça
+dessas SPEs quando houver fonte (colunas `id;praca;mes;veic_eq;veic_total;veic_pesado;fonte;obs`; `mes` = AAAA-MM;
+números com vírgula decimal ou ponto). A EGR (estatal gaúcha, sem contrato de concessão) fica fora.
+
 ## Bloco financeiro (workflow `financeiro-spes`, branch `dados-financeiro`)
 
 `coletor/financeiro.py` reaproveita o código público do Price Discovery Scanning (`universo-setorial`, clonado no
