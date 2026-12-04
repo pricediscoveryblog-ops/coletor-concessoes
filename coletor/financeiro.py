@@ -220,9 +220,78 @@ def coletar_financeiro(spe: pd.DataFrame, diag: dict) -> pd.DataFrame:
     if base.empty:
         return base
     base = capex_manutencao(base)
+    base = construcao_estimada(base, diag)
     ids = spe[spe["cnpj"] != ""].groupby("cnpj")["id"].apply(lambda s: "|".join(s))
     base.insert(0, "ids", base["cnpj"].map(ids))
     return base
+
+
+# ------------------------------------------------------------------ receita de construção estimada
+# Concessão rodoviária do modelo do intangível sempre reconhece receita de construção (ICPC 01). Quando o coletor
+# não a acha na DRE/DVA/DFC (fonte "não identificada") ou só acha a margem ("só margem DFC"), a receita fica com a
+# construção dentro. Estimativa: receita de construção = capex orgânico da DFC × fator, onde o fator é a mediana de
+# (receita de construção ÷ capex orgânico) nos balanços anuais das próprias SPEs em que a construção foi identificada.
+FATOR_PADRAO = 0.93          # usado só se houver menos de FATOR_MIN_N observações no histórico
+FATOR_MIN_N = 30
+FATOR_LIMITES = (0.5, 1.2)
+MIN_RS_MM = 20.0             # receita de construção e capex mínimos para entrar no cálculo do fator (R$ mm)
+TETO_FRACAO = 0.9            # não estima se a construção estimada passar de 90% da receita reportada (pré-operação)
+RX_SEM_CONSTR = re.compile(r"^(não identificada|só margem)")
+
+
+def fator_construcao(base: pd.DataFrame) -> tuple[float, int]:
+    """Mediana de receita de construção ÷ capex orgânico nos balanços anuais com construção identificada."""
+    if base.empty or "receita_construcao" not in base:
+        return FATOR_PADRAO, 0
+    a = base[(base["tipo"] == "anual") & ~base["fonte_construcao"].fillna("").str.match(RX_SEM_CONSTR)
+             & ~base["fonte_construcao"].fillna("").str.startswith("estimada")
+             & (base["receita_construcao"] > MIN_RS_MM) & (base["capex_organico"] > MIN_RS_MM)]
+    if len(a) < FATOR_MIN_N:
+        return FATOR_PADRAO, int(len(a))
+    f = float((a["receita_construcao"] / a["capex_organico"]).median())
+    return float(np.clip(f, *FATOR_LIMITES)), int(len(a))
+
+
+def construcao_estimada(base: pd.DataFrame, diag: dict | None = None) -> pd.DataFrame:
+    """Retira da receita (e do CPV) a construção estimada nos períodos em que ela não foi identificada.
+    Marca: receita_construcao_estimada=True e fonte_construcao='estimada: capex DFC × fator (...)'.
+    A margem de construção já retirada (caso 'só margem DFC') é mantida: custo estimado = receita estimada − margem."""
+    if base.empty:
+        return base
+    b = base.copy()
+    b["receita_construcao_estimada"] = False
+    fator, n = fator_construcao(b)
+    fonte = b["fonte_construcao"].fillna("")
+    capex = pd.to_numeric(b["capex_organico"], errors="coerce")
+    rec_rep = pd.to_numeric(b["receita_reportada"], errors="coerce")
+    est = capex * fator
+    alvo = fonte.str.match(RX_SEM_CONSTR) & (capex > 0) & rec_rep.notna()
+    ok = alvo & (est < TETO_FRACAO * rec_rep)
+    pulado = alvo & ~ok
+    marg = pd.to_numeric(b.get("margem_construcao", 0), errors="coerce").fillna(0.0)
+    b.loc[ok, "receita_construcao"] = est[ok]
+    b.loc[ok, "custo_construcao"] = (est - marg)[ok]
+    b.loc[ok, "receita"] = (rec_rep - est)[ok]
+    if "cpv" in b:
+        cpv_rep = pd.to_numeric(b.get("cpv_reportado", b["cpv"]), errors="coerce")
+        b.loc[ok, "cpv"] = (cpv_rep - (est - marg))[ok]
+    b.loc[ok, "receita_construcao_estimada"] = True
+    b.loc[ok, "fonte_construcao"] = f"estimada: capex DFC × {fator:.3f} (" + fonte[ok] + ")"
+    b.loc[pulado, "fonte_construcao"] = fonte[pulado] + "; não estimada (construção estimada ≥ 90% da receita)"
+    # razões que dependem da receita
+    def dv(x, y):
+        x, y = pd.to_numeric(b.get(x), errors="coerce"), pd.to_numeric(b["receita"], errors="coerce")
+        return np.where(y.abs() > 0, x / y, np.nan)
+    for col, num in (("margem_bruta", "lucro_bruto"), ("margem_ebitda", "ebitda"), ("margem_ebitda_pre_ifrs16", "ebitda_pre_ifrs16"),
+                     ("margem_liquida", "lucro_liquido"), ("capex_org_receita", "capex_organico"),
+                     ("margem_ebitda_ajustado", "ebitda_ajustado")):
+        if col in b and num in b:
+            b.loc[ok, col] = pd.Series(dv(num, None), index=b.index)[ok]
+    if diag is not None:
+        diag["construcao_estimada"] = {"fator": round(fator, 4), "n_obs_fator": n,
+                                       "periodos_estimados": int(ok.sum()), "periodos_nao_estimados": int(pulado.sum()),
+                                       "cnpjs": sorted(b.loc[ok, "cnpj"].astype(str).unique().tolist()) if "cnpj" in b else []}
+    return b
 
 
 # ------------------------------------------------------------------ debêntures
