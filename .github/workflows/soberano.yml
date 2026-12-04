@@ -1,0 +1,47 @@
+name: soberano-tesouro
+
+# Série histórica de taxas do Tesouro Direto (NTN-B, NTN-B Principal, LTN, NTN-F) desde 2004, para o spread das
+# debêntures sobre o soberano na data de emissão. Publica na branch dados-soberano (commit único, sobrescrito).
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "23 11 * * 2"   # terças, 08:23 BRT
+
+permissions:
+  contents: write
+
+concurrency:
+  group: soberano-tesouro
+  cancel-in-progress: false
+
+jobs:
+  coletar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Dependências
+        run: pip install -q -r requirements.txt
+
+      - name: Testes
+        run: python -m pytest -q tests/test_soberano.py
+
+      - name: Coletar
+        env:
+          PYTHONUNBUFFERED: "1"
+        run: python -m coletor.soberano
+
+      - name: Publicar na branch dados-soberano (commit único, sobrescrito)
+        run: |
+          cd saidas_sob
+          git init -q -b dados-soberano
+          git config user.name "coletor-bot"
+          git config user.email "coletor-bot@users.noreply.github.com"
+          git add -A
+          git commit -q -m "soberano $(date -u +%Y-%m-%dT%H:%MZ)"
+          git push -q -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" dados-soberano
