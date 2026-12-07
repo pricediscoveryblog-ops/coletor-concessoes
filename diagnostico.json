@@ -1,0 +1,13 @@
+{
+ "executado_em": "2026-12-07T22:57:23.117093+00:00",
+ "blocos": {
+  "antt_trafego": "ok",
+  "antt_anuais": "ok",
+  "antt_pracas_trechos": "ok",
+  "antt_receita_praca": "ok",
+  "antt_sigicor": "ok",
+  "artesp_trafego": "ok"
+ },
+ "sem_cadastro": {},
+ "artesp_arquivos": []
+}
