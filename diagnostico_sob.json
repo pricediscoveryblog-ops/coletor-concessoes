@@ -1,0 +1,17 @@
+{
+ "gerado_em": "2026-12-08T22:29:59+00:00",
+ "fonte": "https://www.tesourotransparente.gov.br/ckan/dataset/df56aa42-484a-4a59-8184-7676580c81e3/resource/796d2059-14e9-44e3-80c9-2d9e30b405c1/download/PrecoTaxaTesouroDireto.csv",
+ "linhas": 119567,
+ "por_classe": {
+  "IPCA": {
+   "linhas": 63594,
+   "inicio": "2004-12-31",
+   "fim": "2026-12-07"
+  },
+  "PRÉ": {
+   "linhas": 55973,
+   "inicio": "2004-12-31",
+   "fim": "2026-12-07"
+  }
+ }
+}
