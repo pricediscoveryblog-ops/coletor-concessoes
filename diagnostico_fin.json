@@ -1,0 +1,54 @@
+{
+ "executado_em": "2026-12-09T14:36:10.858981+00:00",
+ "universo_dir": "/home/runner/work/coletor-concessoes/universo-setorial",
+ "blocos": {
+  "spe_cvm": "ok",
+  "financeiro": "ok",
+  "debentures": "ok",
+  "acionistas": "ok"
+ },
+ "sem_dfp_itr_estruturada": [
+  "02511048000190"
+ ],
+ "construcao_trimestres_ano": {
+  "trimestres_ajustados": 104,
+  "anos_trimestres_acima_da_dfp": [],
+  "trimestres_limitados_90pct_receita": 3
+ },
+ "construcao_estimada": {
+  "fator": 0.9243,
+  "n_obs_fator": 256,
+  "periodos_estimados": 343,
+  "periodos_nao_estimados": 23,
+  "cnpjs": [
+   "02509491000126",
+   "03025305000146",
+   "08822767000108",
+   "09074183000164",
+   "09324949000111",
+   "09325109000173",
+   "09414761000164",
+   "10635691000153",
+   "10647979000148",
+   "10678505000163",
+   "10841050000155",
+   "15090690000194",
+   "18572225000188",
+   "22163297000149",
+   "26664057000189",
+   "36146575000164",
+   "44067725000172",
+   "47155252000153",
+   "47815827000117",
+   "51742485000120"
+  ]
+ },
+ "construcao_ltm": {
+  "ltm_refeitos_pela_soma": 250
+ },
+ "debentures": {
+  "quantidade": 77,
+  "emissores": 48,
+  "data_anbima": "2026-12-08"
+ }
+}
