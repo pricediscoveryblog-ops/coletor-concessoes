@@ -220,7 +220,9 @@ def coletar_financeiro(spe: pd.DataFrame, diag: dict) -> pd.DataFrame:
     if base.empty:
         return base
     base = capex_manutencao(base)
-    base = construcao_estimada(base, diag)
+    base = construcao_trimestres_ano(base, diag)   # 1º: trimestres sem construção, pelo ano fechado (DFP)
+    base = construcao_estimada(base, diag)         # 2º: o que sobrou, pelo capex × fator
+    base = construcao_ltm(base, diag)              # 3º: LTM = soma dos 4 trimestres já reconciliados
     ids = spe[spe["cnpj"] != ""].groupby("cnpj")["id"].apply(lambda s: "|".join(s))
     base.insert(0, "ids", base["cnpj"].map(ids))
     return base
@@ -265,7 +267,8 @@ def construcao_estimada(base: pd.DataFrame, diag: dict | None = None) -> pd.Data
     capex = pd.to_numeric(b["capex_organico"], errors="coerce")
     rec_rep = pd.to_numeric(b["receita_reportada"], errors="coerce")
     est = capex * fator
-    alvo = fonte.str.match(RX_SEM_CONSTR) & (capex > 0) & rec_rep.notna()
+    alvo = (fonte.str.match(RX_SEM_CONSTR) | pd.to_numeric(b["receita_construcao"], errors="coerce").isna()) \
+        & (capex > 0) & rec_rep.notna()
     ok = alvo & (est < TETO_FRACAO * rec_rep)
     pulado = alvo & ~ok
     marg = pd.to_numeric(b.get("margem_construcao", 0), errors="coerce").fillna(0.0)
@@ -291,6 +294,154 @@ def construcao_estimada(base: pd.DataFrame, diag: dict | None = None) -> pd.Data
         diag["construcao_estimada"] = {"fator": round(fator, 4), "n_obs_fator": n,
                                        "periodos_estimados": int(ok.sum()), "periodos_nao_estimados": int(pulado.sum()),
                                        "cnpjs": sorted(b.loc[ok, "cnpj"].astype(str).unique().tolist()) if "cnpj" in b else []}
+    return b
+
+
+# ------------------------------------------------------------------ construção: trimestres pelo ano fechado e LTM
+# Diferença de acumulados só dá o trimestre quando os dois acumulados (ITR/DFP) trazem a linha de construção. Quando um
+# deles não traz (a SPE divulga a construção na DFP e em só parte dos ITRs, ou muda de DVA para DRE no ano), o trimestre
+# fica sem construção — e, se a fonte do acumulado mais recente era "identificada", ficava SEM AJUSTE nenhum (receita
+# com a construção dentro). Regra (cálculo próprio):
+#  1. Ano com DFP que identifica a construção e os 4 trimestres na base: construção dos trimestres sem valor =
+#     construção do ano − soma dos trimestres identificados (um trimestre faltando: por diferença; mais de um: rateio
+#     do restante pelo capex orgânico desses trimestres). A margem de construção do ano segue a mesma conta.
+#  2. O que sobrar (ano corrente sem DFP, ano sem construção na DFP) vai para a estimativa capex × fator.
+#  3. LTM = soma dos 4 trimestres (com os valores acima), no lugar da estimativa feita sobre o LTM.
+COLS_LUCRO = ("lucro_bruto", "ebit", "ebitda", "ebitda_pre_ifrs16")
+COLS_LL = ("lucro_liquido", "lucro_controladores")
+IR_CS = 0.34
+
+
+def _num(b: pd.DataFrame, col: str) -> pd.Series:
+    return pd.to_numeric(b[col], errors="coerce") if col in b else pd.Series(np.nan, index=b.index)
+
+
+def _sem_construcao(b: pd.DataFrame) -> pd.Series:
+    return b["fonte_construcao"].fillna("").str.match(RX_SEM_CONSTR) | _num(b, "receita_construcao").isna()
+
+
+def _aplicar_construcao(b: pd.DataFrame, i, rc: float, cc: float, fonte: str) -> None:
+    """Grava receita/custo de construção na linha i e refaz receita, CPV e lucros a partir dos reportados.
+    A margem já retirada antes (ex.: 'só margem DFC') é descontada: os lucros caem só pela diferença."""
+    marg_ant = b.at[i, "margem_construcao"] if "margem_construcao" in b else 0.0
+    marg_ant = 0.0 if pd.isna(marg_ant) else float(marg_ant)
+    marg = rc - cc
+    b.at[i, "receita_construcao"], b.at[i, "custo_construcao"] = rc, cc
+    if pd.notna(b.at[i, "receita_reportada"]):
+        b.at[i, "receita"] = b.at[i, "receita_reportada"] - rc
+    if "cpv" in b:
+        cpv_rep = b.at[i, "cpv_reportado"] if "cpv_reportado" in b and pd.notna(b.at[i, "cpv_reportado"]) else b.at[i, "cpv"]
+        if pd.notna(cpv_rep):
+            b.at[i, "cpv"] = cpv_rep - cc
+    d = marg - marg_ant
+    if d:
+        for k in COLS_LUCRO:
+            if k in b and pd.notna(b.at[i, k]):
+                b.at[i, k] = b.at[i, k] - d
+        for k in COLS_LL:
+            if k in b and pd.notna(b.at[i, k]):
+                b.at[i, k] = b.at[i, k] - d * (1 - IR_CS)
+    b.at[i, "margem_construcao"] = marg
+    b.at[i, "fonte_construcao"] = fonte
+
+
+def _refazer_margens(b: pd.DataFrame, idx) -> None:
+    if not len(idx):
+        return
+    rec = pd.to_numeric(b.loc[idx, "receita"], errors="coerce")
+    for col, num in (("margem_bruta", "lucro_bruto"), ("margem_ebitda", "ebitda"), ("margem_ebitda_pre_ifrs16", "ebitda_pre_ifrs16"),
+                     ("margem_liquida", "lucro_liquido"), ("capex_org_receita", "capex_organico")):
+        if col in b and num in b:
+            b.loc[idx, col] = (pd.to_numeric(b.loc[idx, num], errors="coerce") / rec.where(rec.abs() > 0)).values
+
+
+def construcao_trimestres_ano(base: pd.DataFrame, diag: dict | None = None) -> pd.DataFrame:
+    """Trimestres sem construção num ano em que a DFP a identifica: construção do ano − trimestres identificados."""
+    if base.empty or "receita_construcao" not in base:
+        return base
+    b = base.copy()
+    b["receita_construcao_diferenca"] = False
+    sem = _sem_construcao(b)
+    anual = b[(b["tipo"] == "anual") & ~sem]
+    mexidos, negativos, capados = [], [], 0
+    for i_a, a in anual.iterrows():
+        q = b[(b["cnpj"] == a["cnpj"]) & (b["tipo"] == "trimestral") & (b["exercicio"] == a["exercicio"])]
+        if len(q) != 4 or set(q["trimestre"]) != {1, 2, 3, 4}:
+            continue
+        falta = q.index[sem[q.index]]
+        if not len(falta):
+            continue
+        ok = q.index.difference(falta)
+        rc_q = pd.to_numeric(b.loc[ok, "receita_construcao"], errors="coerce")
+        cc_q = pd.to_numeric(b.loc[ok, "custo_construcao"], errors="coerce").fillna(rc_q)
+        resto = float(a["receita_construcao"]) - float(rc_q.sum())
+        cc_a = a.get("custo_construcao")
+        m_a = float(a["receita_construcao"]) - float(cc_a) if pd.notna(cc_a) else 0.0
+        m_resto = m_a - float((rc_q - cc_q).sum())
+        if resto < 0:
+            negativos.append(f"{a['cnpj']} {a['exercicio']}")
+            resto = 0.0
+        m_resto = float(np.clip(m_resto, 0.0, resto)) if resto > 0 else 0.0
+        cap = pd.to_numeric(b.loc[falta, "capex_organico"], errors="coerce").clip(lower=0).fillna(0)
+        rec = pd.to_numeric(b.loc[falta, "receita_reportada"], errors="coerce").clip(lower=0).fillna(0)
+        w = cap if cap.sum() > 0 else (rec if rec.sum() > 0 else pd.Series(1.0, index=falta))
+        w = w / w.sum()
+        if len(falta) == 1:
+            fonte = f"por diferença: DFP {a['exercicio']} − trimestres identificados"
+        else:
+            fonte = f"rateio pelo capex: DFP {a['exercicio']} − trimestres identificados ({len(falta)} trimestres sem valor)"
+        for i in falta:
+            rc, mg = resto * w[i], m_resto * w[i]
+            rr = b.at[i, "receita_reportada"]
+            if pd.notna(rr) and rr > 0 and rc > TETO_FRACAO * rr:   # não deixa a receita ajustada sumir
+                mg = mg * TETO_FRACAO * rr / rc if rc else 0.0
+                rc = TETO_FRACAO * rr
+                capados += 1
+            _aplicar_construcao(b, i, rc, rc - mg, fonte)
+            b.at[i, "receita_construcao_diferenca"] = True
+            mexidos.append(i)
+    _refazer_margens(b, mexidos)
+    if diag is not None:
+        diag["construcao_trimestres_ano"] = {"trimestres_ajustados": len(mexidos), "anos_trimestres_acima_da_dfp": negativos,
+                                             "trimestres_limitados_90pct_receita": capados}
+    return b
+
+
+def construcao_ltm(base: pd.DataFrame, diag: dict | None = None) -> pd.DataFrame:
+    """LTM = soma da construção dos 4 trimestres (identificada, por diferença do ano ou estimada)."""
+    if base.empty or "receita_construcao" not in base:
+        return base
+    b = base.copy()
+    for c in ("receita_construcao_diferenca", "receita_construcao_estimada"):
+        if c not in b:
+            b[c] = False
+    b["dt_fim"] = pd.to_datetime(b["dt_fim"])
+    tri = b[b["tipo"] == "trimestral"].sort_values("dt_fim")
+    mexidos = []
+    for cnpj, q in tri.groupby("cnpj"):
+        q = q.set_index("dt_fim")
+        for i, l in b[(b["cnpj"] == cnpj) & (b["tipo"] == "ltm")].iterrows():
+            jan = q[q.index <= l["dt_fim"]].tail(4)   # 4 trimestres consecutivos terminando no fim do LTM
+            if len(jan) != 4 or jan.index.max() != l["dt_fim"] or jan.index.min() < l["dt_fim"] - pd.Timedelta(days=300):
+                continue
+            rc = pd.to_numeric(jan["receita_construcao"], errors="coerce")
+            if rc.isna().any():
+                continue
+            cc = pd.to_numeric(jan["custo_construcao"], errors="coerce").fillna(rc)
+            dif, est = bool(jan["receita_construcao_diferenca"].any()), bool(jan["receita_construcao_estimada"].any())
+            if not (dif or est or _sem_construcao(b.loc[[i]]).iloc[0]
+                    or str(b.at[i, "fonte_construcao"]).startswith("estimada")):
+                continue   # LTM já identificado direto nos 4 trimestres: nada muda
+            partes = (["parte por diferença do ano"] if dif else []) + (["parte estimada (capex × fator)"] if est else [])
+            _aplicar_construcao(b, i, float(rc.sum()), float(cc.sum()),
+                                "soma dos 4 trimestres" + (f" ({'; '.join(partes)})" if partes else ""))
+            b.at[i, "receita_construcao_diferenca"] = dif
+            b.at[i, "receita_construcao_estimada"] = est
+            mexidos.append(i)
+    _refazer_margens(b, mexidos)
+    b["dt_fim"] = b["dt_fim"].dt.date
+    if diag is not None:
+        diag["construcao_ltm"] = {"ltm_refeitos_pela_soma": len(mexidos)}
     return b
 
 
